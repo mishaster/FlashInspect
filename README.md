@@ -23,8 +23,9 @@ attention, at FlashAttention speed. It is the attention-score backend of
   [docs/kernel_differences_explained.md](docs/kernel_differences_explained.md).
 - **API:** `flash_attn_varlen_func(..., scores_cols, scores_vals, scores_counts,
   scores_overflow, scores_enable, scores_threshold, scores_ascending)`.
-  With `scores_ascending=False` the attention output and LSE are bitwise identical to
-  vanilla FlashAttention.
+  With the default `scores_ascending=False` (vanilla key-block order) the attention
+  output and LSE are bitwise identical to vanilla FlashAttention. `True` visits block 0
+  first: a tighter candidate bound, but the output differs from vanilla by bf16 rounding.
 - **Scope:** FA2, paged KV cache, head size 128, bf16; no ALiBi, softcap, dropout or
   sliding window.
 
@@ -38,7 +39,8 @@ XMIX_ATTN_SCORES_THRESHOLD=0.01 XMIX_ATTN_SCORES_BACKEND=fa \
     vllm serve meta-llama/Llama-3.1-8B-Instruct --dtype bfloat16 --disable-cascade-attn
 ```
 
-`XMIX_ATTN_SCORES_FA_ORDER=desc` selects the bitwise-identical order. For faster
+OrigaMI uses the bitwise-identical descending order by default
+(`XMIX_ATTN_SCORES_FA_ORDER=asc` selects ascending). For faster
 development builds, the CMake option `FA2_HDIM128_ONLY` (off by default) compiles
 only the head size 128 kernels.
 

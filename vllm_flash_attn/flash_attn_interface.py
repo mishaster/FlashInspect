@@ -183,10 +183,11 @@ def flash_attn_varlen_func(
     scores_overflow=None,
     scores_enable=None,
     scores_threshold: float = 0.0,
-    # key-block order of the extraction kernel: True = block 0 first (tightest
-    # candidate bound), False = the vanilla kernel's order (O and LSE bitwise
-    # identical to a call without extraction; more candidates).
-    scores_ascending: bool = True,
+    # key-block order of the extraction kernel: False (default) = the vanilla
+    # kernel's order (O and LSE bitwise identical to a call without extraction;
+    # more candidates), True = block 0 first (tightest candidate bound, O and LSE
+    # differ from vanilla by bf16 rounding).
+    scores_ascending: bool = False,
 ):
     """dropout_p should be set to 0.0 during evaluation
     Supports multi-query and grouped-query attention (MQA/GQA) by passing in K, V with fewer heads

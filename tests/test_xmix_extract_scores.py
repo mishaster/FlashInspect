@@ -12,10 +12,18 @@ from typing import List, Tuple
 import pytest
 import torch
 
-from vllm_flash_attn.flash_attn_interface import (
-    flash_attn_varlen_func,
-    is_fa_version_supported,
-)
+try:
+    # Built into vLLM / OrigaMI (VLLM_FLASH_ATTN_SRC_DIR=<this repo>)
+    from vllm.vllm_flash_attn.flash_attn_interface import (
+        flash_attn_varlen_func,
+        is_fa_version_supported,
+    )
+except ImportError:
+    # Standalone build of this repo
+    from vllm_flash_attn.flash_attn_interface import (
+        flash_attn_varlen_func,
+        is_fa_version_supported,
+    )
 
 pytestmark = pytest.mark.skipif(not is_fa_version_supported(2), reason="FA2 not available")
 
@@ -248,7 +256,7 @@ def test_extract_scores_disabled_and_overflow() -> None:
     scale = HEAD_SIZE**-0.5
     total_q, num_q_heads = query.shape[0], query.shape[1]
 
-    # device-side enable == 0: the kernel runs (ascending order) but writes nothing
+    # device-side enable == 0: the kernel runs (default, descending order) but writes nothing
     bufs, _ = _scores_buffers(total_q, num_q_heads, 16)
     bufs["scores_enable"].zero_()
     out, _ = _call(*inputs, scale, scores_threshold=0.05, **bufs)

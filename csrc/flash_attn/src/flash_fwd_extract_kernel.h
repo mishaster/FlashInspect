@@ -205,7 +205,7 @@ inline __device__ void compute_attn_1rowblock_splitkv_extract(const Params &para
         return;
     }
 
-    // Unlike the vanilla kernel we iterate over the key blocks in ascending order. gK / gV are
+    // The key-block order is a template parameter (Ascending), so gK / gV are
     // positioned at block 0 of the (head's) K/V; per-block offsets are added below.
     const int bidb_cache = params.cache_batch_idx == nullptr ? bidb : params.cache_batch_idx[bidb];
     const int *block_table = params.block_table == nullptr ? nullptr : params.block_table + bidb * params.block_table_batch_stride;

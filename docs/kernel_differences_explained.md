@@ -43,11 +43,13 @@ its source. Copying only the subset vLLM exercises also keeps the new instantiat
 at four kernels (causal/non-causal × Split on/off) instead of doubling every vanilla
 variant, which matters for the long FA2 compile.
 
-**Key-block order** (`scores_ascending`, a template parameter). Ascending (block 0
-first, the default) puts the attention sink into the running max and sum first, which
-gives the tightest candidate bound. Descending is the vanilla kernel's order: the same
-floating-point operations in the same order, so O and the LSE are bitwise identical to
-vanilla FlashAttention, at the cost of more false-positive candidates early in a row.
+**Key-block order** (`scores_ascending`, a template parameter). Descending (the
+default) is the vanilla kernel's order: the same floating-point operations in the same
+order, so O and the LSE are bitwise identical to vanilla FlashAttention, at the cost of
+more false-positive candidates early in a row. Ascending (block 0 first) puts the
+attention sink into the running max and sum first, which gives the tightest candidate
+bound, but changes the bf16 rounding of O; over many layers and long contexts that can
+change the model's output.
 
 Identical between the two kernels: the early-exit block for empty splits, the Q/K/V
 tensor and shared-memory setup, the predicate setup, the K/V prefetch pipeline
