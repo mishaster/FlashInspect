@@ -1,13 +1,22 @@
 # FlashInspect: FlashAttention with attention-score extraction
 
-This branch adds **FlashInspect** to vLLM's FlashAttention: a FlashAttention-2 kernel
-that also returns the sparse attention probabilities `P ≥ t` of every query row while
-computing attention, at FlashAttention speed. It is the attention-score backend of
+**FlashInspect is an adaptation of the FlashAttention algorithm** that also returns
+the sparse attention probabilities `P ≥ t` of every query row while it computes
+attention, at FlashAttention speed. It is the attention-score backend of
 [OrigaMI](https://github.com/mishaster/OrigaMI)
 ([paper](https://arxiv.org/abs/2607.22595)).
 
+> **Credit.** FlashInspect is built directly on
+> [FlashAttention](https://github.com/Dao-AILab/flash-attention) by Tri Dao and
+> collaborators, through vLLM's fork
+> [vllm-project/flash-attention](https://github.com/vllm-project/flash-attention).
+> The attention algorithm, the FlashAttention-2 kernel the extraction kernel is derived
+> from, and the build system are their work. FlashInspect adds the score-extraction
+> kernel and its API. If you use FlashInspect, please also cite FlashAttention
+> (see [Citation](#citation)).
+
 - **Base:** [vllm-project/flash-attention](https://github.com/vllm-project/flash-attention)
-  at commit `86f8f15`, the version pinned by the vLLM release OrigaMI is built on.
+  at commit `86f8f15`, the version pinned by the vLLM version OrigaMI is built on.
   The vanilla kernels are not modified; extraction is a separate kernel that runs only
   when the caller passes the score buffers.
 - **Kernel:** `csrc/flash_attn/src/flash_fwd_extract_kernel.h`. Design notes:
@@ -22,7 +31,7 @@ computing attention, at FlashAttention speed. It is the attention-score backend 
 ### Using it with OrigaMI
 
 ```bash
-git clone -b flashinspect https://github.com/mishaster/flash-attention.git flashinspect
+git clone https://github.com/mishaster/FlashInspect.git
 cd /path/to/OrigaMI
 VLLM_FLASH_ATTN_SRC_DIR=/path/to/flashinspect pip install -e . --no-build-isolation
 XMIX_ATTN_SCORES_THRESHOLD=0.01 XMIX_ATTN_SCORES_BACKEND=fa \
@@ -39,12 +48,43 @@ only the head size 128 kernels.
 pytest tests/test_xmix_extract_scores.py
 ```
 
+### Citation
+
+```bibtex
+@misc{blum2026origamillmservingfirstclass,
+      title={OrigaMI: An LLM Serving System with First-Class Interpretability Apps},
+      author={Michael Blum and Mark Silberstein and Yaniv David},
+      year={2026},
+      eprint={2607.22595},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2607.22595},
+}
+
+@inproceedings{dao2022flashattention,
+  title={Flash{A}ttention: Fast and Memory-Efficient Exact Attention with {IO}-Awareness},
+  author={Dao, Tri and Fu, Daniel Y. and Ermon, Stefano and Rudra, Atri and R{\'e}, Christopher},
+  booktitle={Advances in Neural Information Processing Systems (NeurIPS)},
+  year={2022}
+}
+
+@inproceedings{dao2023flashattention2,
+  title={Flash{A}ttention-2: Faster Attention with Better Parallelism and Work Partitioning},
+  author={Dao, Tri},
+  booktitle={International Conference on Learning Representations (ICLR)},
+  year={2024}
+}
+```
+
 ### License
 
-BSD-3-Clause, as upstream (see [LICENSE](LICENSE)). The attention-score extraction is
-a modification by the OrigaMI authors under the same license.
+BSD-3-Clause, as upstream (see [LICENSE](LICENSE)); the original copyright notices are
+kept. The attention-score extraction is a modification by the OrigaMI authors under the
+same license.
 
 ---
+
+*The original README of vLLM's FlashAttention fork follows.*
 
 # FlashAttention for vLLM
 
