@@ -166,6 +166,27 @@ def flash_attn_varlen_func(
     cp_world_size=1,
     cp_rank=0,
     cp_tot_seqused_k=None,
+    # FA2 only (xMIx): in-kernel sparse attention-score extraction. When
+    # scores_cols is given, the kernel writes, for every (token, head) row,
+    # candidate key columns and scaled log2-logits (s * scale * log2 e) of
+    # every entry whose softmax probability MIGHT be >= scores_threshold
+    # (a provable superset). Buffers are token-major:
+    #   scores_cols   [T >= total_q, num_heads, cand_cap] int32
+    #   scores_vals   [T, num_heads, cand_cap]            float32
+    #   scores_counts [T, num_heads]                      int32 (zeroed by the op)
+    #   scores_overflow [1] int32, set to 1 if a row exceeded cand_cap
+    #   scores_enable   [1] int32, 0 disables the scan (None = enabled)
+    # Recover P = exp2(val - lse / ln 2) with the returned LSE and drop P < t.
+    scores_cols=None,
+    scores_vals=None,
+    scores_counts=None,
+    scores_overflow=None,
+    scores_enable=None,
+    scores_threshold: float = 0.0,
+    # key-block order of the extraction kernel: True = block 0 first (tightest
+    # candidate bound), False = the vanilla kernel's order (O and LSE bitwise
+    # identical to a call without extraction; more candidates).
+    scores_ascending: bool = True,
 ):
     """dropout_p should be set to 0.0 during evaluation
     Supports multi-query and grouped-query attention (MQA/GQA) by passing in K, V with fewer heads
@@ -271,10 +292,21 @@ def flash_attn_varlen_func(
             real_window_size[1],
             softcap,
             return_softmax_lse and dropout_p > 0,
+            scores_cols,
+            scores_vals,
+            scores_counts,
+            scores_overflow,
+            scores_enable,
+            scores_threshold,
+            scores_ascending,
             None,
         )
     elif fa_version == 3:
         assert alibi_slopes is None, "Alibi is not supported in FA3"
+        if scores_cols is not None:
+            raise NotImplementedError(
+                "FA3 does not support in-kernel attention-score extraction (scores_*)"
+            )
         out, softmax_lse, _, _ = torch.ops._vllm_fa3_C.fwd(
             q, k, v,
             None, None,       # k_new, v_new

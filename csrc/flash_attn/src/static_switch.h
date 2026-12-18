@@ -87,6 +87,15 @@
     }                                        \
   }()
 
+#ifdef FLASHATTENTION_HDIM128_ONLY
+// Development build (CMake FA2_HDIM128_ONLY): only the head_dim 128 kernels are compiled.
+#define HEADDIM_SWITCH(HEADDIM, ...)   \
+  [&] {                                    \
+    TORCH_CHECK(HEADDIM > 96 && HEADDIM <= 128, "This flash attention build only supports head_dim 97..128 (built with FA2_HDIM128_ONLY)"); \
+    constexpr static int kHeadDim = 128;   \
+    return __VA_ARGS__();                  \
+  }()
+#else
 #define HEADDIM_SWITCH(HEADDIM, ...)   \
   [&] {                                    \
     if (HEADDIM <= 32) {                   \
@@ -112,3 +121,4 @@
       return __VA_ARGS__();                \
     }                                      \
   }()
+#endif

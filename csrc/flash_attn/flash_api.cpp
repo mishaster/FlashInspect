@@ -533,6 +533,13 @@ mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size, total_q := \s
                int window_size_right,
                const float softcap,
                const bool return_softmax,
+               std::optional<at::Tensor> &scores_cols_,      // xMIx: [T, num_heads, cand_cap] int32 (nullopt = off)
+               std::optional<at::Tensor> &scores_vals_,      // xMIx: [T, num_heads, cand_cap] fp32
+               std::optional<at::Tensor> &scores_counts_,    // xMIx: [T, num_heads] int32
+               std::optional<at::Tensor> &scores_overflow_,  // xMIx: [1] int32
+               std::optional<const at::Tensor> &scores_enable_,  // xMIx: [1] int32 (nullopt = enabled)
+               const float scores_threshold,                 // xMIx: t > 0
+               const bool scores_ascending,                  // xMIx: key-block order (true = block 0 first)
                std::optional<at::Generator> gen_) {
 
     // Otherwise the kernel will be launched from cuda:0 device
@@ -575,6 +582,9 @@ mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size, total_q := \s
     int num_heads = sizes[1];
     const int head_size = sizes[2];
     const int num_heads_k = paged_KV ? k.size(2) : k.size(1);
+    // Original (pre ngroups-swap) query layout; the xMIx score buffers are indexed by it.
+    const int num_heads_orig = sizes[1];
+    const int total_q_orig = sizes[0];
 
     if (softcap > 0.f) { TORCH_CHECK(p_dropout == 0.f, "Softcapping does not support dropout for now"); }
 
@@ -699,6 +709,56 @@ mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size, total_q := \s
         params.v_batch_stride = v.stride(0);
     }
     params.page_block_size = page_block_size;
+
+    // xMIx in-kernel sparse attention scores (flash_fwd_extract_kernel.h). The checks mirror the
+    // kernel-side gating in run_flash_splitkv_fwd so a request never silently no-ops.
+    if (scores_cols_.has_value()) {
+        TORCH_CHECK(scores_vals_.has_value() && scores_counts_.has_value() && scores_overflow_.has_value(),
+                    "scores_cols requires scores_vals, scores_counts and scores_overflow");
+        auto &scores_cols = scores_cols_.value();
+        auto &scores_vals = scores_vals_.value();
+        auto &scores_counts = scores_counts_.value();
+        auto &scores_overflow = scores_overflow_.value();
+        TORCH_CHECK(paged_KV, "attention-score extraction requires a paged KV cache (block_table)");
+        TORCH_CHECK(head_size == 128 && q_dtype == torch::kBFloat16,
+                    "attention-score extraction is only built for head_size 128 with bf16");
+        TORCH_CHECK(!alibi_slopes_.has_value() && softcap <= 0.f && p_dropout == 0.f,
+                    "attention-score extraction does not support alibi, softcap or dropout");
+        TORCH_CHECK(window_size_left < 0 && (window_size_right < 0 || is_causal),
+                    "attention-score extraction does not support sliding-window (local) attention");
+        TORCH_CHECK(scores_threshold > 0.f, "scores_threshold must be > 0");
+        CHECK_DEVICE(scores_cols); CHECK_DEVICE(scores_vals); CHECK_DEVICE(scores_counts); CHECK_DEVICE(scores_overflow);
+        TORCH_CHECK(scores_cols.dtype() == torch::kInt32 && scores_counts.dtype() == torch::kInt32
+                    && scores_overflow.dtype() == torch::kInt32, "scores_cols / scores_counts / scores_overflow must be int32");
+        TORCH_CHECK(scores_vals.dtype() == torch::kFloat32, "scores_vals must be float32");
+        TORCH_CHECK(scores_cols.is_contiguous() && scores_vals.is_contiguous() && scores_counts.is_contiguous(),
+                    "scores buffers must be contiguous");
+        TORCH_CHECK(scores_cols.dim() == 3 && scores_cols.size(0) >= total_q_orig && scores_cols.size(1) == num_heads_orig,
+                    "scores_cols must be [T >= total_q, num_heads, cand_cap]");
+        TORCH_CHECK(scores_vals.sizes() == scores_cols.sizes(), "scores_vals must have the shape of scores_cols");
+        TORCH_CHECK(scores_counts.dim() == 2 && scores_counts.size(0) == scores_cols.size(0)
+                    && scores_counts.size(1) == num_heads_orig, "scores_counts must be [T, num_heads]");
+        TORCH_CHECK(scores_overflow.numel() >= 1, "scores_overflow must have at least one element");
+        params.scores_cols_ptr = scores_cols.data_ptr<int>();
+        params.scores_vals_ptr = scores_vals.data_ptr<float>();
+        params.scores_counts_ptr = scores_counts.data_ptr<int>();
+        params.scores_overflow_ptr = scores_overflow.data_ptr<int>();
+        if (scores_enable_.has_value()) {
+            CHECK_DEVICE(scores_enable_.value());
+            TORCH_CHECK(scores_enable_.value().dtype() == torch::kInt32 && scores_enable_.value().numel() >= 1,
+                        "scores_enable must be an int32 tensor with at least one element");
+            params.scores_enable_ptr = scores_enable_.value().data_ptr<int>();
+        }
+        params.scores_cand_cap = scores_cols.size(2);
+        params.scores_num_heads = num_heads_orig;
+        params.scores_threshold = scores_threshold;
+        params.scores_ascending = scores_ascending;
+        // Slots are claimed with atomicAdd (several split-KV blocks write one row), so the counts
+        // of the rows used by this call must start at zero. Token-major layout keeps this one
+        // contiguous memset.
+        scores_counts.narrow(0, 0, total_q_orig).zero_();
+    }
+
     // Keep references to these tensors to extend their lifetime
     at::Tensor softmax_lse_accum, out_accum;
     if (seqlenq_ngroups_swapped) {

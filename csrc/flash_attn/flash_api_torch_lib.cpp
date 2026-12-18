@@ -35,6 +35,13 @@ mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size, total_q := \s
                int window_size_right,
                const float softcap,
                const bool return_softmax,
+               std::optional<at::Tensor> &scores_cols_,      // xMIx: [T, num_heads, cand_cap] int32 (nullopt = off)
+               std::optional<at::Tensor> &scores_vals_,      // xMIx: [T, num_heads, cand_cap] fp32
+               std::optional<at::Tensor> &scores_counts_,    // xMIx: [T, num_heads] int32
+               std::optional<at::Tensor> &scores_overflow_,  // xMIx: [1] int32
+               std::optional<const at::Tensor> &scores_enable_,  // xMIx: [1] int32 (nullopt = enabled)
+               const float scores_threshold,                 // xMIx: t > 0
+               const bool scores_ascending,                  // xMIx: key-block order (true = block 0 first)
                std::optional<at::Generator> gen_);
 
 std::vector<at::Tensor>
@@ -109,6 +116,8 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
             "Tensor cu_seqlens_k, Tensor? seqused_k, Tensor? leftpad_k, Tensor? block_table, Tensor? alibi_slopes, "
             "int max_seqlen_q, int max_seqlen_k, float p_dropout, float softmax_scale, bool zero_tensors, "
             "bool is_causal, int window_size_left, int window_size_right, float softcap, bool return_softmax, "
+            "Tensor!? scores_cols, Tensor!? scores_vals, Tensor!? scores_counts, Tensor!? scores_overflow, "
+            "Tensor? scores_enable, float scores_threshold, bool scores_ascending, "
             "Generator? gen) -> Tensor[]");
     ops.impl("varlen_fwd", torch::kCUDA, make_pytorch_shim(&mha_varlen_fwd));
 

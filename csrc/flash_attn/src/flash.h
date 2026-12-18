@@ -140,6 +140,22 @@ struct Flash_fwd_params : public Qkv_params {
 
     bool unpadded_lse;  // For varlen paths: LSE is in [nheads, total_seqlen_q] format instead of [b, nheads, seqlen_q].
     bool seqlenq_ngroups_swapped;  // q has been transposed from (b, 1, (nheads_kv ngroups), d) to (b, ngroups, nheads_kv, d).
+
+    // xMIx in-kernel sparse attention-score extraction (split-KV forward only, see
+    // flash_fwd_extract_kernel.h). scores_cols_ptr == nullptr means off. Candidate buffers
+    // are token-major: row = tok * scores_num_heads + head, where (head, tok) index the
+    // original (pre ngroups-swap) query heads and query tokens, matching the returned LSE.
+    int * __restrict__ scores_cols_ptr;        // [T, H, cand_cap] int32: absolute key position
+    float * __restrict__ scores_vals_ptr;      // [T, H, cand_cap] fp32: s * softmax_scale * log2(e)
+    int * __restrict__ scores_counts_ptr;      // [T, H] int32: candidates claimed per row (may exceed cand_cap)
+    int * __restrict__ scores_overflow_ptr;    // [1] int32: set to 1 when any row exceeded cand_cap
+    const int * __restrict__ scores_enable_ptr;  // [1] int32: 0 skips the scan (nullptr = enabled)
+    int scores_cand_cap;
+    int scores_num_heads;
+    float scores_threshold;                    // t > 0; candidate iff p~ >= t * running_row_sum
+    bool scores_ascending;                     // key-block order of the extraction kernel: true = block 0 first
+                                               // (tighter candidate bound), false = same order as the vanilla
+                                               // kernel (bitwise-identical O / LSE)
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -4,8 +4,11 @@ project(vllm_flash_attn LANGUAGES CXX CUDA)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(FA2_ENABLED ON)
-set(FA3_ENABLED ON)
+option(FA2_ENABLED "Build the FlashAttention-2 extension (_vllm_fa2_C)" ON)
+option(FA3_ENABLED "Build the FlashAttention-3 extension (_vllm_fa3_C, Hopper only)" ON)
+# Development knobs for the FA2 extension.
+option(FA2_PTXAS_VERBOSE "Print ptxas register / spill usage for the FA2 kernels" OFF)
+option(FA2_HDIM128_ONLY "Only build the head_dim 128 FA2 kernels (12 instead of 60 files; other head dims raise at runtime)" OFF)
 
 # CUDA by default, can be overridden by using -DVLLM_TARGET_DEVICE=... (used by setup.py)
 set(VLLM_TARGET_DEVICE "cuda" CACHE STRING "Target device backend for vLLM")
@@ -134,6 +137,18 @@ string(REPLACE "-O2" "-O3" CMAKE_CUDA_FLAGS_RELWITHDEBINFO "${CMAKE_CUDA_FLAGS_R
 
 if (FA2_ENABLED)
     file(GLOB FA2_GEN_SRCS "csrc/flash_attn/src/flash_fwd_*.cu")
+    if (FA2_HDIM128_ONLY)
+        # The sparse kernels are hdim128-only already and backward is disabled, so dropping
+        # the other head dims leaves no undefined symbols; HEADDIM_SWITCH is guarded by
+        # FLASHATTENTION_HDIM128_ONLY (static_switch.h).
+        list(FILTER FA2_GEN_SRCS EXCLUDE REGEX "hdim(32|64|96|160|192|256)_")
+        message(STATUS "FA2_HDIM128_ONLY: building ${FA2_GEN_SRCS}")
+    endif()
+
+    set(FA2_GPU_FLAGS ${VLLM_FA_GPU_FLAGS})
+    if (FA2_PTXAS_VERBOSE)
+        list(APPEND FA2_GPU_FLAGS "-Xptxas" "-v")
+    endif()
 
     # For CUDA we set the architectures on a per file basis
     if (VLLM_GPU_LANG STREQUAL "CUDA")
@@ -154,9 +169,12 @@ if (FA2_ENABLED)
             csrc/flash_attn/flash_api_sparse.cpp
             csrc/flash_attn/flash_api_torch_lib.cpp
             ${FA2_GEN_SRCS}
-        COMPILE_FLAGS ${VLLM_FA_GPU_FLAGS}
+        COMPILE_FLAGS ${FA2_GPU_FLAGS}
         USE_SABI 3
         WITH_SOABI)
+    if (FA2_HDIM128_ONLY)
+        target_compile_definitions(_vllm_fa2_C PRIVATE FLASHATTENTION_HDIM128_ONLY)
+    endif()
 
     target_include_directories(_vllm_fa2_C PRIVATE
         csrc/flash_attn

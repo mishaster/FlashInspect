@@ -10,6 +10,7 @@
 #include "hardware_info.h"
 #include "flash.h"
 #include "flash_fwd_kernel.h"
+#include "flash_fwd_extract_kernel.h"
 
 namespace FLASH_NAMESPACE {
 
@@ -41,6 +42,15 @@ DEFINE_FLASH_FORWARD_KERNEL(flash_fwd_kernel, bool Is_dropout, bool Is_causal, b
 DEFINE_FLASH_FORWARD_KERNEL(flash_fwd_splitkv_kernel, bool Is_causal, bool Is_local, bool Has_alibi, bool Is_even_MN, bool Is_even_K, bool Is_softcap, bool Split, bool Append_KV) {
     #if defined(ARCH_SUPPORTS_FLASH)
         FLASH_NAMESPACE::compute_attn_splitkv<Kernel_traits, Is_causal, Is_local, Has_alibi, Is_even_MN, Is_even_K, Is_softcap, Split, Append_KV>(params);
+    #else
+        FLASH_UNSUPPORTED_ARCH
+    #endif
+}
+
+// xMIx: split-KV kernel that also emits sparse attention-score candidates (flash_fwd_extract_kernel.h).
+DEFINE_FLASH_FORWARD_KERNEL(flash_fwd_splitkv_extract_kernel, bool Is_causal, bool Is_even_MN, bool Is_even_K, bool Split, bool Ascending) {
+    #if defined(ARCH_SUPPORTS_FLASH)
+        FLASH_NAMESPACE::compute_attn_splitkv_extract<Kernel_traits, Is_causal, Is_even_MN, Is_even_K, Split, Ascending>(params);
     #else
         FLASH_UNSUPPORTED_ARCH
     #endif
@@ -98,7 +108,7 @@ void run_flash_fwd(Flash_fwd_params &params, cudaStream_t stream) {
     });
 }
 
-template<typename Kernel_traits, bool Is_causal>
+template<typename Kernel_traits, bool Is_causal, bool Allow_extract = false>
 void run_flash_splitkv_fwd(Flash_fwd_params &params, cudaStream_t stream) {
     static_assert(!Kernel_traits::Is_Q_in_regs, "SplitKV implementation does not support Is_Q_in_regs");
     static_assert(!Kernel_traits::Share_Q_K_smem, "SplitKV implementation does not support Share_Q_K_smem");
@@ -107,6 +117,34 @@ void run_flash_splitkv_fwd(Flash_fwd_params &params, cudaStream_t stream) {
     dim3 grid(num_m_block, params.num_splits > 1 ? params.num_splits : params.b, params.num_splits > 1 ? params.b * params.h : params.h);
     const bool is_even_MN = params.cu_seqlens_q == nullptr && params.cu_seqlens_k == nullptr && params.seqlen_k % Kernel_traits::kBlockN == 0 && params.seqlen_q % Kernel_traits::kBlockM == 0;
     const bool is_even_K = params.d == Kernel_traits::kHeadDim;
+    // xMIx sparse attention-score extraction: a separate kernel, instantiated only where
+    // Allow_extract (hdim128 bf16, see run_mha_fwd_splitkv_dispatch) and only for the varlen
+    // configuration vLLM uses. The host (mha_varlen_fwd) checks the same conditions and raises,
+    // so a request can never silently fall through to the vanilla kernel.
+    bool launched_extract = false;
+    if constexpr (Allow_extract) {
+        if (params.scores_cols_ptr != nullptr) {
+            const bool is_local = (params.window_size_left >= 0 || params.window_size_right >= 0) && !Is_causal;
+            TORCH_CHECK(is_even_K && !is_local && params.alibi_slopes_ptr == nullptr && params.softcap <= 0.0
+                        && params.knew_ptr == nullptr && params.p_dropout == 1.f,
+                        "attention-score extraction: unsupported configuration (needs head_size == kHeadDim, no local window / alibi / softcap / append-KV / dropout)");
+            // Is_even_MN=false is correct for every input (it only adds predication); it is also the
+            // only value the varlen path produces, so instantiate just that one.
+            BOOL_SWITCH(params.num_splits > 1, Split, [&] {
+                BOOL_SWITCH(params.scores_ascending, Ascending, [&] {
+                    auto kernel = &flash_fwd_splitkv_extract_kernel<Kernel_traits, Is_causal, /*Is_even_MN=*/false, /*Is_even_K=*/true, Split, Ascending>;
+                    if (smem_size >= 48 * 1024) {
+                        C10_CUDA_CHECK(cudaFuncSetAttribute(
+                            kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_size));
+                    }
+                    kernel<<<grid, Kernel_traits::kNThreads, smem_size, stream>>>(params);
+                    C10_CUDA_KERNEL_LAUNCH_CHECK();
+                });
+            });
+            launched_extract = true;
+        }
+    }
+    if (!launched_extract)
     BOOL_SWITCH(is_even_MN, IsEvenMNConst, [&] {
         EVENK_SWITCH(is_even_K, IsEvenKConst, [&] {
             LOCAL_SWITCH((params.window_size_left >= 0 || params.window_size_right >= 0) && !Is_causal, Is_local, [&] {
@@ -167,7 +205,10 @@ void run_mha_fwd_splitkv_dispatch(Flash_fwd_params &params, cudaStream_t stream)
     // and for headdim 192 with block size 64 x 128.
     // Also for headdim 160 with block size 64 x 128 after the rotary addition.
     constexpr static int kBlockN = Headdim <= 64 ? 256 : (Headdim <= 128 ? 128 : 64);
-    run_flash_splitkv_fwd<Flash_fwd_kernel_traits<Headdim, kBlockM, kBlockN, 4, false, false, T>, Is_causal>(params, stream);
+    // xMIx attention-score extraction is only built for hdim128 bf16 (gate on T, not on
+    // Kernel_traits::Element, which differs between the host and device compilation passes).
+    constexpr static bool Allow_extract = Headdim == 128 && std::is_same_v<T, cutlass::bfloat16_t>;
+    run_flash_splitkv_fwd<Flash_fwd_kernel_traits<Headdim, kBlockM, kBlockN, 4, false, false, T>, Is_causal, Allow_extract>(params, stream);
 }
 
 template<typename T, bool Is_causal>
